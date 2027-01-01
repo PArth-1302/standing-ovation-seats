@@ -263,6 +263,45 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     expect((await anon.rpc("complete_payment",{p_hold:key(),p_idempotency_key:key(),p_success:true,p_provider_ref:"fake",p_email:"test@example.com"})).error).not.toBeNull();
   });
 
+  it("denies every direct write the public could use to change seats, holds or hold length",async()=>{
+    const url=process.env["SUPABASE_URL"],token=process.env["SUPABASE_PUBLISHABLE_KEY"];
+    if(!url||!token) throw new Error("Public client credentials required for permission test");
+    const anon=createClient(url,token,{auth:{persistSession:false,autoRefreshToken:false,storageKey:`permission-test-${crypto.randomUUID()}`}});
+    const h=hid(await hold([seat(70)]));
+    const before={
+      seats:checked(await db.from("seats").select("id",{count:"exact",head:false}).eq("event_id",eventId)).length,
+      holds:checked(await db.from("holds").select("id").eq("event_id",eventId)).length,
+      event:checked(await db.from("events").select("hold_seconds").eq("id",eventId).single()),
+      seat:checked(await db.from("seats").select("status,hold_id,held_until,price_cents").eq("id",seat(70)).single()),
+      hold:checked(await db.from("holds").select("event_id,amount_cents,expires_at").eq("id",h).single()),
+    };
+    const past=new Date(Date.now()-60_000).toISOString(), future=new Date(Date.now()+3_600_000).toISOString();
+    const denied=await Promise.all([
+      anon.from("events").update({hold_seconds:99_999_999}).eq("id",eventId),
+      anon.from("seats").update({status:"available",hold_id:null,held_until:null}).eq("id",seat(70)),
+      anon.from("seats").update({held_until:past}).eq("id",seat(70)),
+      anon.from("seats").update({price_cents:1}).eq("id",seat(70)),
+      anon.from("seats").insert({event_id:eventId,section:"Floor",row_label:"ZZ",seat_number:1,price_cents:1}),
+      anon.from("seats").delete().eq("id",seat(70)),
+      anon.from("holds").insert({event_id:eventId,seat_count:0,amount_cents:1,expires_at:future}),
+      anon.from("holds").update({event_id:"11111111-1111-4111-8111-111111111111"}).eq("id",h),
+      anon.from("holds").update({expires_at:future,amount_cents:1}).eq("id",h),
+      anon.from("orders").insert({event_id:eventId,hold_id:h,amount_cents:1,buyer_email:"x@example.com",payment_ref:"fake"}),
+      anon.from("payments").insert({hold_id:h,idempotency_key:key(),amount_cents:1,status:"succeeded",gateway_status:"succeeded"}),
+      anon.rpc("demo_charge",{p_hold:h,p_key:key(),p_declined:false}),
+      anon.rpc("release_hold",{p_hold:h}),
+      anon.rpc("begin_payment",{p_hold:h,p_idempotency_key:key()}),
+    ]);
+    denied.forEach((res,i)=>expect(res.error,`direct call ${i} must be refused`).not.toBeNull());
+    expect(checked(await db.from("seats").select("id").eq("event_id",eventId)).length).toBe(before.seats);
+    expect(checked(await db.from("holds").select("id").eq("event_id",eventId)).length).toBe(before.holds);
+    expect(checked(await db.from("events").select("hold_seconds").eq("id",eventId).single())).toEqual(before.event);
+    expect(checked(await db.from("seats").select("status,hold_id,held_until,price_cents").eq("id",seat(70)).single())).toEqual(before.seat);
+    expect(checked(await db.from("holds").select("event_id,amount_cents,expires_at").eq("id",h).single())).toEqual(before.hold);
+    expect(checked(await db.from("orders").select("id").eq("hold_id",h)).length).toBe(0);
+    await db.rpc("release_hold",{p_hold:h});
+  },30_000);
+
   it("expires an uncharged attempt without leaving recovery stuck",async()=>{
     const h=hid(await hold([seat(41)])),k=key(); await begin(h,k); await expire(h);
     expect(await begin(h,k)).toMatchObject({ok:false,error:"hold_expired"});

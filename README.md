@@ -225,7 +225,7 @@ Checked on **2027-01-01 UTC**, after applying migrations 0001–0004:
 
 | Check | Actual result |
 | --- | --- |
-| `bun run test --maxWorkers=2` | **22 passed, 0 failed, 0 skipped**, 2 test files; 63.81 seconds |
+| `bun run test --maxWorkers=2` | **23 passed, 0 failed, 0 skipped**, 2 test files; 61.41 seconds |
 | Booking integration suite | 21 real-database tests, 62.76 seconds |
 | Original concurrency test | Exactly one winner from 40 simultaneous requests |
 | Repeated elapsed-seat finalization/reclaim | Eight two-seat races; no order for the expired attempt and both seats belong to the new hold |
