@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798787787931,
+      "tag": "0000_seat_booking_core",
+      "breakpoints": true
+    }
+  ]
+}
