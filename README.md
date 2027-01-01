@@ -321,7 +321,11 @@ Audit started on **2027-01-01 UTC** against the revision containing the demo gui
   resource consumption under `@tanstack/react-start`, plus moderate `semver`
   range-parsing reports under `@tanstack/react-start` and `@tanstack/router-plugin`.
   These were reported, not fixed, in this audit.
-- Deep security analysis: started in the Security view; results are pending.
+- Deep security analysis: completed at 07:56:01 UTC against commit `17b4d54`.
+  It reported the existing critical mock-checkout issue: made-up card numbers can
+  mark seats sold without a real charge. This remains open; the app is not ready
+  to sell real tickets. The returned scan is flagged as not up to date relative
+  to subsequent documentation commits, and is not a certification of the latest revision.
 - Booking regression tests: `bun run test --maxWorkers=2` completed with **23 passed,
   0 failed**, across two test files in 62.34 seconds (started at 07:54:05 UTC).
 
