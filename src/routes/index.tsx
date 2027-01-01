@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { BookingTicket } from "@/components/booking-ticket";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -426,7 +427,7 @@ function BookingPage() {
         <aside className="lg:sticky lg:top-6 lg:self-start">
           {(offline || isRefetchError) && <p role="status" className="mb-3 text-sm text-destructive">Connection interrupted. The map may be out of date; your booking remains recoverable.</p>}
           {recovering && <Button variant="secondary" className="mb-3" onClick={() => void recoverHold()}>Recover booking</Button>}
-          <div className="rounded-xl border border-border bg-card p-5">
+          <div className={confirmed && !hold ? "" : "rounded-xl border border-border bg-card p-5"}>
             {hold ? (
               <form onSubmit={onPay} className="flex flex-col gap-4">
                 <div className="flex items-baseline justify-between gap-3">
@@ -469,13 +470,7 @@ function BookingPage() {
               </form>
             ) : confirmed ? (
               <div className="flex flex-col gap-4">
-                <p className="font-mono text-xs tracking-widest text-success uppercase">Payment received</p>
-                <h2 className="font-display text-2xl font-semibold">You're going.</h2>
-                <SeatList seats={confirmed.seats.map((s) => ({ key: s.id, label: `${s.section} · Row ${s.row_label} · Seat ${s.seat_number}`, price: s.price_cents }))} />
-                <Total cents={confirmed.amount_cents} label="Paid" />
-                <p className="text-xs break-all text-muted-foreground">
-                  Order <span className="font-mono">{confirmed.order_id}</span>
-                </p>
+                <BookingTicket event={event} booking={confirmed} />
                 <Button variant="secondary" onClick={() => setConfirmed(null)}>
                   Book more seats
                 </Button>

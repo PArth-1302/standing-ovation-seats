@@ -67,10 +67,21 @@ A working core, live on a demo show of 640 seats in three price tiers.
 | Survives a reload | Hold and payment state are recovered from Lovable Cloud |
 | Lost responses | Reservation request keys recover the same hold; payment retries recover the same attempt |
 | Refunds | Durable demo refund obligation and confirmation records |
+| Confirmation ticket | Successful bookings show event details, booked seats, demo total, order reference and a locally generated QR code |
 | Connection failures | Keep the last map and reservation; recover on reconnect or retry |
 
 There are no accounts: the hold id is an unguessable UUID given only to the person who made the
 hold, and it is the proof that they may pay for or release those seats.
+
+The confirmation ticket is a **demo display, not a venue admission pass**. Its QR encodes
+`DEMO BOOKING REFERENCE` followed by the order ID; it contains no hold capability, access
+code or buyer email. It does not verify payment, validate admission or prevent reuse.
+No external QR service receives booking data. There is no separate ticket lookup page.
+
+Ticket UI verification: browser checks passed at 1280×1800 and 390×844 using a simulated
+paid-booking recovery response with two seats. Checked seat details, order reference,
+QR rendering and return to seat selection. The routing regression test passed. This
+check did not make a new payment or test QR scanning with a physical device.
 
 ## Demo testing and credentials
 
