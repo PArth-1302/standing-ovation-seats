@@ -64,10 +64,10 @@ A working core, live on a demo show of 640 seats in three price tiers.
 | Pay | Demo payment (no real charge), open only to people holding the demo access code. A card ending in `0002` is declined so the failure path can be tried |
 | Expiry | Unpaid holds lapse on their own and the seats go back on sale |
 | Release | A buyer can hand seats back early |
-| Survives a reload | Hold and payment state are recovered from Lovable Cloud |
+| Survives a reload | Hold, payment state and the latest confirmed ticket are recovered from Lovable Cloud |
 | Lost responses | Reservation request keys recover the same hold; payment retries recover the same attempt |
 | Refunds | Durable demo refund obligation and confirmation records |
-| Confirmation ticket | Successful bookings show event details, booked seats, demo total, order reference and a locally generated QR code |
+| Confirmation ticket | Successful bookings show event details, booked seats, demo total, order reference and a locally generated QR code; the ticket stays available after refresh until **Book more seats** |
 | Connection failures | Keep the last map and reservation; recover on reconnect or retry |
 
 There are no accounts: the hold id is an unguessable UUID given only to the person who made the
@@ -76,7 +76,9 @@ hold, and it is the proof that they may pay for or release those seats.
 The confirmation ticket is a **demo display, not a venue admission pass**. Its QR encodes
 `DEMO BOOKING REFERENCE` followed by the order ID; it contains no hold capability, access
 code or buyer email. It does not verify payment, validate admission or prevent reuse.
-No external QR service receives booking data. There is no separate ticket lookup page.
+No external QR service receives booking data. The browser stores the paid hold reference so the
+same device can restore the ticket after a refresh; **Book more seats** removes that saved reference.
+There is no separate ticket lookup page.
 
 Ticket UI verification: browser checks passed at 1280×1800 and 390×844 using a simulated
 paid-booking recovery response with two seats. Checked seat details, order reference,
@@ -90,6 +92,12 @@ order. Recovered the actual paid booking and checked its ticket at desktop and p
 sizes. Decoded the rendered QR locally and confirmed it contains that same order ID.
 No real money was charged; the test seat remains sold. Physical-device scanning was
 not tested.
+
+Ticket persistence verification (2027-01-01): restored the real paid booking above from its
+saved browser reference, then confirmed the seat details, order ID and QR remained visible
+after repeated refreshes. Seat buttons were disabled while the ticket was shown; **Book more
+seats** dismissed it and re-enabled selection, and the dismissal survived another refresh.
+The recovered ticket and QR also rendered at 390×844. This check made no new payment.
 
 ## Demo testing and credentials
 

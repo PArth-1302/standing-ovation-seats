@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 
 const HOLD_STORAGE_KEY = "seat-hold-id";
 const REQUEST_STORAGE_KEY = "seat-request-id";
+const TICKET_STORAGE_KEY = "confirmed-ticket-hold-id";
 
 const seatMapQuery = queryOptions({
   queryKey: ["seat-map"],
@@ -155,7 +156,12 @@ function BookingPage() {
 
   const applyHold = useCallback((h: HoldDetails | null) => {
     if (!h) return;
-    if (h.status === "paid") { setConfirmed(h); clearHold(); return; }
+    if (h.status === "paid") {
+      window.localStorage.setItem(TICKET_STORAGE_KEY, h.hold_id);
+      setConfirmed(h);
+      clearHold();
+      return;
+    }
     const unresolved = h.payment_status === "pending" || (h.payment_status === "refund_required" && !h.refunded_at);
     if (h.status === "active" || h.status === "paying" || unresolved) {
       idempotencyKey.current = h.payment_status === "failed" ? null : (h.payment_key ?? idempotencyKey.current);
@@ -167,13 +173,19 @@ function BookingPage() {
   const recoverHold = useCallback(async () => {
     const saved = window.localStorage.getItem(HOLD_STORAGE_KEY);
     const request = window.localStorage.getItem(REQUEST_STORAGE_KEY);
+    const ticket = window.localStorage.getItem(TICKET_STORAGE_KEY);
     requestKey.current = request;
-    if (!saved && !request) { setRecovering(false); return; }
+    if (!saved && !request && !ticket) { setRecovering(false); return; }
     try {
       const h = saved ? await getHoldFn({ data: { holdId: saved } })
-        : request ? await getRequestFn({ data: { requestKey: request } }) : null;
+        : request ? await getRequestFn({ data: { requestKey: request } })
+        : ticket ? await getHoldFn({ data: { holdId: ticket } }) : null;
       if (h) applyHold(h);
       else if (saved) clearHold();
+      else if (ticket) {
+        window.localStorage.removeItem(TICKET_STORAGE_KEY);
+        setConfirmed(null);
+      }
       setRecovering(false);
     } catch {
       toast.error("We could not recover your reservation. Reconnect or press Recover booking before choosing more seats.");
@@ -239,7 +251,11 @@ function BookingPage() {
     onSuccess: (res) => {
       void refreshMap();
       if (res.ok) {
-        if (hold) setConfirmed({ ...hold, status: "paid", order_id: res.order_id });
+        if (hold) {
+          const paid = { ...hold, status: "paid" as const, order_id: res.order_id };
+          window.localStorage.setItem(TICKET_STORAGE_KEY, paid.hold_id);
+          setConfirmed(paid);
+        }
         clearHold();
         setCard("");
         return;
@@ -289,7 +305,6 @@ function BookingPage() {
   const maxSeats = event.max_seats_per_hold;
   const toggle = useCallback(
     (id: number) => {
-      setConfirmed(null);
       setSelected((prev) => {
         if (prev.includes(id)) return prev.filter((x) => x !== id);
         if (prev.length >= maxSeats) {
@@ -404,7 +419,7 @@ function BookingPage() {
                                   : "free";
                           return (
                             <span key={s[0]} className={cn("flex", (idx === 8 || idx === 24) && "ml-4")}>
-                              <Seat seat={s} view={view} locked={hold !== null || recovering || offline} onToggle={toggle} />
+                              <Seat seat={s} view={view} locked={hold !== null || confirmed !== null || recovering || offline} onToggle={toggle} />
                             </span>
                           );
                         })}
@@ -471,7 +486,13 @@ function BookingPage() {
             ) : confirmed ? (
               <div className="flex flex-col gap-4">
                 <BookingTicket event={event} booking={confirmed} />
-                <Button variant="secondary" onClick={() => setConfirmed(null)}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    window.localStorage.removeItem(TICKET_STORAGE_KEY);
+                    setConfirmed(null);
+                  }}
+                >
                   Book more seats
                 </Button>
               </div>
