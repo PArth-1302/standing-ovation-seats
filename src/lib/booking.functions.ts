@@ -42,7 +42,7 @@ export const payForHold = createServerFn({ method: "POST" })
         holdId: z.string().uuid(),
         idempotencyKey: z.string().uuid(),
         email: z.string().trim().email().max(254),
-        demoCode: z.string().max(200),
+        demoCode: z.string().trim().max(200),
         cardNumber: z
           .string()
           .transform((s) => s.replace(/[\s-]/g, ""))
