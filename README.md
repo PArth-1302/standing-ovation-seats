@@ -13,6 +13,7 @@ do not get.**
 - [Running and testing](#running-and-testing)
 - [Reliability architecture](#reliability-architecture)
 - [Verification results](#verification-results)
+- [GitHub sync and latest audit](#github-sync-and-latest-audit)
 - [Trade-offs and what comes next](#trade-offs-and-what-comes-next)
 
 ## Design note
@@ -300,6 +301,32 @@ booking authority. Deep findings have not been silently ignored or claimed as re
 No real-money, mass-traffic, deterministic lock-pause interleaving, or authenticated-session
 browser security test was performed; authenticated grants were inspected in the database.
 
+
+## GitHub sync and latest audit
+
+The demo testing guide is saved in commit `17b4d54`. To connect or confirm the code
+repository, open **Project settings → Git** in Lovable. Connecting creates a new
+private repository; subsequent Lovable commits reach the synced branch through
+two-way sync. Check that branch on GitHub for the latest commit. The agent cannot
+connect a repository or inspect Git sync status, so a local commit is not proof
+that GitHub received it. Git sync does not publish the app or apply database migrations.
+
+Audit started on **2027-01-01 UTC** against the revision containing the demo guide:
+
+- Basic security scan: no issues found by the completed basic checks; this is not
+  a clean bill of health for the application.
+- Live booking integrity query: zero sold-seat ownership mismatches, zero order
+  seat-count mismatches, and zero successful payments without orders.
+- Production dependency scan: three advisory reports — high-severity `js-yaml`
+  resource consumption under `@tanstack/react-start`, plus moderate `semver`
+  range-parsing reports under `@tanstack/react-start` and `@tanstack/router-plugin`.
+  These were reported, not fixed, in this audit.
+- Deep security analysis: started in the Security view; results are pending.
+- Booking regression tests: started separately; this section does not replace the
+  earlier recorded verification results or claim a new passing run.
+
+The existing demo-only payment and bearer-capability limitations remain. No security
+findings were ignored or marked fixed during this audit.
 
 ## Trade-offs and what comes next
 
