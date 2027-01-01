@@ -50,6 +50,7 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
   const key = () => crypto.randomUUID();
 
   beforeAll(async () => {
+    process.env["DEMO_CHECKOUT_CODE"] = TEST_CODE;
     const ev = await db
       .from("events")
       .insert({ name: `test-${crypto.randomUUID()}`, venue: "test", starts_at: new Date().toISOString() })
@@ -148,7 +149,8 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     checked(await db.from("holds").update({ expires_at: new Date(Date.now()-1000).toISOString() }).eq("id",h).select("id"));
     checked(await db.from("seats").update({ held_until: new Date(Date.now()-1000).toISOString() }).eq("hold_id",h).select("id"));
   };
-  const input = (h: string, k: string) => ({holdId:h,idempotencyKey:k,email:"test@example.com",cardNumber:"4242424242424242"});
+  const TEST_CODE = `test-${crypto.randomUUID()}`;
+  const input = (h: string, k: string, demoCode = TEST_CODE) => ({holdId:h,idempotencyKey:k,email:"test@example.com",cardNumber:"4242424242424242",demoCode});
 
   it("keeps normal holds at five minutes and rejects invalid TTLs and counts", async () => {
     const started=Date.now(); const h=await hold([seat(9)]);
@@ -308,6 +310,23 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     expect(await statusOf(seat(41))).toBe("a");
     expect(checked(await db.from("holds").select("status").eq("id",h).single())).toMatchObject({status:"expired"});
   });
+  it("refuses demo checkout without the server-held access code and sells nothing",async()=>{
+    const h=hid(await hold([seat(60)])),k=key();
+    for (const code of ["", "4242424242424242", `${TEST_CODE}x`]) {
+      expect(await payForHoldFlow(input(h,k,code))).toEqual({ok:false,error:"checkout_not_authorized"});
+    }
+    delete process.env["DEMO_CHECKOUT_CODE"];
+    try {
+      expect(await payForHoldFlow(input(h,k))).toEqual({ok:false,error:"checkout_not_authorized"});
+      expect(await payForHoldFlow(input(h,k,""))).toEqual({ok:false,error:"checkout_not_authorized"});
+    } finally { process.env["DEMO_CHECKOUT_CODE"] = TEST_CODE; }
+    expect(checked(await db.from("payments").select("id").eq("hold_id",h))).toHaveLength(0);
+    expect(checked(await db.from("orders").select("id").eq("hold_id",h))).toHaveLength(0);
+    expect(checked(await db.from("holds").select("status").eq("id",h).single())).toMatchObject({status:"active"});
+    expect(await statusOf(seat(60))).toBe("h");
+    expect((await payForHoldFlow(input(h,k))).ok).toBe(true);
+    expect(await statusOf(seat(60))).toBe("s");
+  },30_000);
   it("requires a recorded charge before accepting successful completion",async()=>{
     const h=hid(await hold([seat(42)])),k=key(); await begin(h,k);
     expect(checked(await db.rpc("complete_payment",{p_hold:h,p_idempotency_key:k,p_success:true,p_provider_ref:`mock_ch_${k}`,p_email:"test@example.com"}))).toMatchObject({ok:false,error:"invalid_payment_attempt"});

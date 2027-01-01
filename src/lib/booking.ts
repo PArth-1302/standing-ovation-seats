@@ -52,7 +52,8 @@ export type BookingError =
   | "invalid_request"
   | "invalid_payment_attempt"
   | "payment_unknown"
-  | "payment_refunded";
+  | "payment_refunded"
+  | "checkout_not_authorized";
 
 export type HoldResult =
   | { ok: true; hold_id: string; expires_at: string; amount_cents: number }
@@ -75,6 +76,7 @@ export const ERROR_MESSAGES: Record<BookingError, string> = {
   invalid_request: "That reservation request does not match the original selection.",
   invalid_payment_attempt: "That payment attempt is not valid for this hold. Refresh to recover its status.",
   payment_unknown: "The payment outcome is not yet confirmed. Retry to check the same attempt.",
+  checkout_not_authorized: "That demo access code is not valid. Your seats are still held and nothing was charged.",
   payment_refunded: "The demo refund is confirmed. No seats were sold for this payment.",
 };
 

@@ -61,7 +61,7 @@ A working core, live on a demo show of 640 seats in three price tiers.
 | --- | --- |
 | See free seats | Seat map with free / held / sold, refreshed every 3 seconds |
 | Hold seats | Up to 6 seats, all-or-nothing, held for 5 minutes with a live countdown |
-| Pay | Demo payment (no real charge). A card ending in `0002` is declined so the failure path can be tried |
+| Pay | Demo payment (no real charge), open only to people holding the demo access code. A card ending in `0002` is declined so the failure path can be tried |
 | Expiry | Unpaid holds lapse on their own and the seats go back on sale |
 | Release | A buyer can hand seats back early |
 | Survives a reload | Hold and payment state are recovered from Lovable Cloud |
@@ -82,6 +82,7 @@ sign-up, or administrator account is required.** The booking page is account-fre
 | Email for your tickets | `buyer@example.com` (example only; any valid email format is accepted) |
 | Card number — successful demo payment | `4242 4242 4242 4242` |
 | Card number — declined demo payment | `4000 0000 0000 0002` |
+| Demo access code | Set by the project owner as the server secret `DEMO_CHECKOUT_CODE` (at least 12 characters) and shared privately. It is deliberately not written in this repository |
 | Expiry date / CVV | Not requested by this demo |
 
 These are **simulated payment inputs, not real credentials or a payment provider's
@@ -90,6 +91,10 @@ enter real card details. The server accepts 12–19 digits after removing spaces
 hyphens; numbers ending in `0002` simulate a decline and other accepted numbers simulate
 success. A successful demo booking marks seats sold in the shared demo inventory;
 reloading does not undo it, so use only the seats needed for testing.
+
+Because a made-up card number proves nothing, the server refuses demo checkout unless the
+request carries the access code, and checks it before the hold or any payment record changes.
+With no code configured, checkout is closed and no seat can be marked sold.
 
 ### Manual test walkthrough
 
@@ -332,9 +337,13 @@ Audit started on **2027-01-01 UTC** against the revision containing the demo gui
 The existing demo-only payment and bearer-capability limitations remain. No security
 findings were ignored or marked fixed during this audit.
 
+**Follow-up fix (2027-01-01):** the "anyone can book seats without paying" finding is closed by
+the server-checked demo access code described above. A regression case confirms that an empty,
+wrong or unconfigured code sells nothing and leaves the hold untouched.
+
 ## Trade-offs and what comes next
 
-- **Demo payments only.** There is no real charge, refund, card validation by a processor,
+- **Demo payments only, behind an access code.** There is no real charge, refund, card validation by a processor,
   or ticket email delivery. Never use this app to sell real tickets until a real provider,
   verified callbacks and independently recoverable reconciliation are integrated.
 - **Recovery is request-driven.** A stored successful charge whose finalization was interrupted

@@ -127,6 +127,7 @@ function BookingPage() {
   const [now, setNow] = useState(() => Date.now());
   const [email, setEmail] = useState("");
   const [card, setCard] = useState("");
+  const [demoCode, setDemoCode] = useState("");
   const idempotencyKey = useRef<string | null>(null);
   const requestKey = useRef<string | null>(null);
   const [offline, setOffline] = useState(false);
@@ -232,7 +233,7 @@ function BookingPage() {
   });
 
   const payMutation = useMutation({
-    mutationFn: (input: { holdId: string; idempotencyKey: string; email: string; cardNumber: string }) =>
+    mutationFn: (input: { holdId: string; idempotencyKey: string; email: string; cardNumber: string; demoCode: string }) =>
       payFn({ data: input }),
     onSuccess: (res) => {
       void refreshMap();
@@ -336,6 +337,7 @@ function BookingPage() {
       idempotencyKey: idempotencyKey.current,
       email,
       cardNumber: card,
+      demoCode,
     });
   };
 
@@ -449,6 +451,13 @@ function BookingPage() {
                   <Input id="card" inputMode="numeric" required pattern="[0-9 \-]{12,23}" autoComplete="cc-number" value={card} onChange={(e) => setCard(e.target.value)} placeholder="4242 4242 4242 4242" className="font-mono" />
                   <p className="text-xs text-muted-foreground">
                     Demo only — no real charge. A card ending in 0002 is declined.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="demo-code">Demo access code</Label>
+                  <Input id="demo-code" type="password" required autoComplete="off" value={demoCode} onChange={(e) => setDemoCode(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">
+                    Provided by the organiser. Without it, demo checkout stays closed.
                   </p>
                 </div>
                 <Button type="submit" size="lg" disabled={paying || offline}>

@@ -40,7 +40,7 @@ export async function releaseHoldInDb(holdId: string): Promise<{ ok: true } | { 
 
 // Demo gateway outcomes are durable database records, not process-local promises.
 export type ChargeResult = { ok: true; ref: string } | { ok: false; error: BookingError };
-export type PaymentInput = { holdId: string; idempotencyKey: string; cardNumber: string; email: string };
+export type PaymentInput = { holdId: string; idempotencyKey: string; cardNumber: string; email: string; demoCode: string };
 export interface PaymentGateway {
   charge(input: PaymentInput & { amountCents: number }): Promise<ChargeResult>;
   refund(ref: string): Promise<{ ok: boolean; ref?: string }>;
@@ -55,6 +55,19 @@ const demoGateway: PaymentGateway = {
   },
   async refund(ref) { return { ok: true, ref: `mock_rf_${ref}` }; },
 };
+
+/**
+ * The demo gateway takes no real money, so a card number proves nothing. Only a
+ * caller who presents the server-held DEMO_CHECKOUT_CODE may use it; with no code
+ * configured, demo checkout is closed.
+ */
+export function demoCheckoutAuthorized(code: string): boolean {
+  const expected = process.env["DEMO_CHECKOUT_CODE"] ?? "";
+  if (expected.length < 12 || code.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ code.charCodeAt(i);
+  return diff === 0;
+}
 
 type Attempt = { status: string; gateway_status: string; provider_ref: string | null; refunded_at: string | null; amount_cents: number };
 async function recoverRefund(input: PaymentInput, gateway: PaymentGateway): Promise<PayResult> {
@@ -74,6 +87,8 @@ async function recoverRefund(input: PaymentInput, gateway: PaymentGateway): Prom
 
 /** Prepare once, recover the same durable charge, then atomically sell or refund. */
 export async function payForHoldFlow(input: PaymentInput, gateway: PaymentGateway = demoGateway): Promise<PayResult> {
+  // Checked before anything changes, so an unauthorised caller cannot move a hold into payment.
+  if (gateway === demoGateway && !demoCheckoutAuthorized(input.demoCode)) return { ok: false, error: "checkout_not_authorized" };
   type Begin = RpcResult<{ ok: true; already_paid: boolean; order_id?: string; amount_cents: number; gateway_status: string; provider_ref?: string | null }>;
   const begin = unwrap<Begin>(await supabaseAdmin.rpc("begin_payment", {
     p_hold: input.holdId, p_idempotency_key: input.idempotencyKey,
