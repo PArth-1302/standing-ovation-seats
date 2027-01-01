@@ -32,6 +32,9 @@ export type HoldDetails = {
   expires_at: string;
   amount_cents: number;
   order_id: string | null;
+  payment_key?: string | null;
+  payment_status?: string | null;
+  refunded_at?: string | null;
   seats: HoldSeat[];
 };
 
@@ -45,7 +48,11 @@ export type BookingError =
   | "payment_in_progress"
   | "payment_declined"
   | "refund_required"
-  | "server_error";
+  | "server_error"
+  | "invalid_request"
+  | "invalid_payment_attempt"
+  | "payment_unknown"
+  | "payment_refunded";
 
 export type HoldResult =
   | { ok: true; hold_id: string; expires_at: string; amount_cents: number }
@@ -63,8 +70,12 @@ export const ERROR_MESSAGES: Record<BookingError, string> = {
   payment_in_progress: "A payment for these seats is already being processed.",
   payment_declined: "The card was declined. Your seats are still held — try another card.",
   refund_required:
-    "Your seats were no longer available when the payment finished, so the charge was refunded.",
-  server_error: "Something went wrong on our side. You were not charged.",
+    "Your seats are no longer available. A refund is pending; retry to check its outcome.",
+  server_error: "We could not confirm the outcome. Keep this page open and retry to recover your booking.",
+  invalid_request: "That reservation request does not match the original selection.",
+  invalid_payment_attempt: "That payment attempt is not valid for this hold. Refresh to recover its status.",
+  payment_unknown: "The payment outcome is not yet confirmed. Retry to check the same attempt.",
+  payment_refunded: "The demo refund is confirmed. No seats were sold for this payment.",
 };
 
 export function formatMoney(cents: number): string {

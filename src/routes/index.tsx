@@ -14,10 +14,11 @@ import {
   type HoldDetails,
   type SeatTuple,
 } from "@/lib/booking";
-import { getHold, getSeatMap, holdSeats, payForHold, releaseHold } from "@/lib/booking.functions";
+import { getHold, getHoldByRequest, getSeatMap, holdSeats, payForHold, releaseHold } from "@/lib/booking.functions";
 import { cn } from "@/lib/utils";
 
 const HOLD_STORAGE_KEY = "seat-hold-id";
+const REQUEST_STORAGE_KEY = "seat-request-id";
 
 const seatMapQuery = queryOptions({
   queryKey: ["seat-map"],
@@ -117,7 +118,7 @@ const Seat = memo(function Seat({
 
 function BookingPage() {
   const queryClient = useQueryClient();
-  const { data } = useSuspenseQuery(seatMapQuery);
+  const { data, isRefetchError } = useSuspenseQuery(seatMapQuery);
   const { event, seats } = data;
 
   const [selected, setSelected] = useState<number[]>([]);
@@ -127,9 +128,13 @@ function BookingPage() {
   const [email, setEmail] = useState("");
   const [card, setCard] = useState("");
   const idempotencyKey = useRef<string | null>(null);
+  const requestKey = useRef<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [recovering, setRecovering] = useState(true);
 
   const holdFn = useServerFn(holdSeats);
   const getHoldFn = useServerFn(getHold);
+  const getRequestFn = useServerFn(getHoldByRequest);
   const releaseFn = useServerFn(releaseHold);
   const payFn = useServerFn(payForHold);
 
@@ -142,31 +147,59 @@ function BookingPage() {
     setHold(null);
     idempotencyKey.current = null;
     window.localStorage.removeItem(HOLD_STORAGE_KEY);
+    window.localStorage.removeItem(REQUEST_STORAGE_KEY);
+    requestKey.current = null;
   }, []);
 
-  // Pick up a hold made before a page reload.
-  useEffect(() => {
+  const applyHold = useCallback((h: HoldDetails | null) => {
+    if (!h) return;
+    if (h.status === "paid") { setConfirmed(h); clearHold(); return; }
+    const unresolved = h.payment_status === "pending" || (h.payment_status === "refund_required" && !h.refunded_at);
+    if (h.status === "active" || h.status === "paying" || unresolved) {
+      idempotencyKey.current = h.payment_status === "failed" ? null : (h.payment_key ?? idempotencyKey.current);
+      window.localStorage.setItem(HOLD_STORAGE_KEY, h.hold_id);
+      setHold(h); setSelected([]); setNow(Date.now());
+    } else clearHold();
+  }, [clearHold]);
+
+  const recoverHold = useCallback(async () => {
     const saved = window.localStorage.getItem(HOLD_STORAGE_KEY);
-    if (!saved) return;
-    let cancelled = false;
-    getHoldFn({ data: { holdId: saved } })
-      .then((h) => {
-        if (cancelled) return;
-        if (h && (h.status === "active" || h.status === "paying")) setHold(h);
-        else if (h && h.status === "paid") {
-          setConfirmed(h);
-          window.localStorage.removeItem(HOLD_STORAGE_KEY);
-        } else window.localStorage.removeItem(HOLD_STORAGE_KEY);
-      })
-      .catch(() => undefined);
+    const request = window.localStorage.getItem(REQUEST_STORAGE_KEY);
+    requestKey.current = request;
+    if (!saved && !request) { setRecovering(false); return; }
+    try {
+      const h = saved ? await getHoldFn({ data: { holdId: saved } })
+        : request ? await getRequestFn({ data: { requestKey: request } }) : null;
+      if (h) applyHold(h);
+      else if (saved) clearHold();
+      setRecovering(false);
+    } catch {
+      toast.error("We could not recover your reservation. Reconnect or press Recover booking before choosing more seats.");
+    }
+  }, [getHoldFn, getRequestFn, applyHold, clearHold]);
+
+  useEffect(() => { void recoverHold(); }, [recoverHold]);
+  useEffect(() => {
+    const reconnect = () => { setOffline(false); void refreshMap(); void recoverHold(); };
+    const disconnect = () => setOffline(true);
+    const visible = () => { if (document.visibilityState === "visible") reconnect(); };
+    setOffline(!navigator.onLine);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("offline", disconnect);
+    document.addEventListener("visibilitychange", visible);
     return () => {
-      cancelled = true;
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("offline", disconnect);
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [getHoldFn]);
+  }, [refreshMap, recoverHold]);
 
   const holdMutation = useMutation({
     mutationFn: async (seatIds: number[]) => {
-      const res = await holdFn({ data: { seatIds } });
+      requestKey.current ??= crypto.randomUUID();
+      window.localStorage.setItem(REQUEST_STORAGE_KEY, requestKey.current);
+      const res = await holdFn({ data: { seatIds, requestKey: requestKey.current } });
+      if (res.ok) window.localStorage.setItem(HOLD_STORAGE_KEY, res.hold_id);
       if (!res.ok) return { res, details: null };
       const details = await getHoldFn({ data: { holdId: res.hold_id } });
       return { res, details };
@@ -176,23 +209,26 @@ function BookingPage() {
       if (!res.ok || !details) {
         toast.error(ERROR_MESSAGES[res.ok ? "server_error" : res.error]);
         setSelected([]);
+        if (!res.ok) { window.localStorage.removeItem(REQUEST_STORAGE_KEY); requestKey.current = null; }
         return;
       }
       window.localStorage.setItem(HOLD_STORAGE_KEY, details.hold_id);
-      idempotencyKey.current = crypto.randomUUID();
+      idempotencyKey.current = details.payment_status === "failed" ? null : (details.payment_key ?? crypto.randomUUID());
       setNow(Date.now());
       setHold(details);
       setSelected([]);
     },
-    onError: () => toast.error(ERROR_MESSAGES.server_error),
+    onError: () => { setRecovering(true); toast.error(ERROR_MESSAGES.server_error); void recoverHold(); },
   });
 
   const releaseMutation = useMutation({
     mutationFn: (holdId: string) => releaseFn({ data: { holdId } }),
-    onSettled: () => {
-      clearHold();
+    onSuccess: (res) => {
+      if (res.ok) clearHold();
+      else { toast.error(ERROR_MESSAGES[res.error]); void recoverHold(); }
       void refreshMap();
     },
+    onError: () => toast.error("Release was not confirmed. Your reservation is still recoverable; try again."),
   });
 
   const payMutation = useMutation({
@@ -208,10 +244,13 @@ function BookingPage() {
       }
       toast.error(ERROR_MESSAGES[res.error]);
       if (res.error === "payment_declined") idempotencyKey.current = crypto.randomUUID();
-      else if (res.error !== "payment_in_progress") clearHold();
+      else if (res.error === "payment_refunded" || res.error === "hold_expired") clearHold();
+      void recoverHold();
     },
-    onError: () =>
-      toast.error("We could not reach the payment service. Press Pay again — you will not be charged twice."),
+    onError: () => {
+      toast.error("Payment was not confirmed. Retry to recover the same attempt.");
+      void recoverHold();
+    },
   });
 
   // Countdown for the active hold.
@@ -224,12 +263,12 @@ function BookingPage() {
   }, [expiresAt]);
   const msLeft = expiresAt === null ? 0 : expiresAt - now;
   useEffect(() => {
-    if (expiresAt !== null && msLeft <= 0 && !paying) {
+    if (expiresAt !== null && msLeft <= 0 && !paying && hold?.status !== "paying" && hold?.payment_status !== "pending" && hold?.payment_status !== "refund_required") {
       toast.error(ERROR_MESSAGES.hold_expired);
       clearHold();
       void refreshMap();
     }
-  }, [expiresAt, msLeft, paying, clearHold, refreshMap]);
+  }, [expiresAt, msLeft, paying, hold, clearHold, refreshMap]);
 
   const seatById = useMemo(() => new Map(seats.map((s) => [s[0], s])), [seats]);
   const mineIds = useMemo(() => new Set((hold?.seats ?? []).map((s) => s.id)), [hold]);
@@ -362,7 +401,7 @@ function BookingPage() {
                                   : "free";
                           return (
                             <span key={s[0]} className={cn("flex", (idx === 8 || idx === 24) && "ml-4")}>
-                              <Seat seat={s} view={view} locked={hold !== null} onToggle={toggle} />
+                              <Seat seat={s} view={view} locked={hold !== null || recovering || offline} onToggle={toggle} />
                             </span>
                           );
                         })}
@@ -383,6 +422,8 @@ function BookingPage() {
         </section>
 
         <aside className="lg:sticky lg:top-6 lg:self-start">
+          {(offline || isRefetchError) && <p role="status" className="mb-3 text-sm text-destructive">Connection interrupted. The map may be out of date; your booking remains recoverable.</p>}
+          {recovering && <Button variant="secondary" className="mb-3" onClick={() => void recoverHold()}>Recover booking</Button>}
           <div className="rounded-xl border border-border bg-card p-5">
             {hold ? (
               <form onSubmit={onPay} className="flex flex-col gap-4">
@@ -396,6 +437,7 @@ function BookingPage() {
                     {formatCountdown(msLeft)}
                   </span>
                 </div>
+                {hold.status === "paying" && <p role="status" className="text-sm text-muted-foreground">Payment is unresolved. Retry to recover the same attempt; the timer is not its final outcome.</p>}
                 <SeatList seats={hold.seats.map((s) => ({ key: s.id, label: `${s.section} · Row ${s.row_label} · Seat ${s.seat_number}`, price: s.price_cents }))} />
                 <Total cents={hold.amount_cents} />
                 <div className="flex flex-col gap-1.5">
@@ -409,10 +451,10 @@ function BookingPage() {
                     Demo only — no real charge. A card ending in 0002 is declined.
                   </p>
                 </div>
-                <Button type="submit" size="lg" disabled={paying}>
+                <Button type="submit" size="lg" disabled={paying || offline}>
                   {paying ? "Processing payment…" : `Pay ${formatMoney(hold.amount_cents)}`}
                 </Button>
-                <Button type="button" variant="ghost" disabled={paying || releaseMutation.isPending} onClick={() => releaseMutation.mutate(hold.hold_id)}>
+                <Button type="button" variant="ghost" disabled={paying || releaseMutation.isPending || hold.status === "paying" || offline} onClick={() => releaseMutation.mutate(hold.hold_id)}>
                   Release seats
                 </Button>
               </form>
@@ -443,7 +485,7 @@ function BookingPage() {
                     <Total cents={selectedTotal} />
                   </>
                 )}
-                <Button size="lg" disabled={selectedSeats.length === 0 || holdMutation.isPending} onClick={() => holdMutation.mutate(selected)}>
+                <Button size="lg" disabled={selectedSeats.length === 0 || holdMutation.isPending || recovering || offline} onClick={() => holdMutation.mutate(selected)}>
                   {holdMutation.isPending
                     ? "Holding…"
                     : selectedSeats.length === 0

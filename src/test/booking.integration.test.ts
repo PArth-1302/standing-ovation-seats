@@ -1,11 +1,13 @@
 // Integration tests for the booking rules. They run against the real database
 // on a throwaway event, so they exercise the actual locking behaviour.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createClient } from "@supabase/supabase-js";
+import { payForHoldFlow, type PaymentGateway } from "@/lib/booking.server";
 import { supabaseAdmin as db } from "@/integrations/supabase/client.server";
 
 const hasDb = Boolean(process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"]);
 
-type R = { ok: boolean; error?: string; hold_id?: string; order_id?: string; already_paid?: boolean };
+type R = { amount_cents?: number; expires_at?: string; gateway_status?: string; ok: boolean; error?: string; hold_id?: string; order_id?: string; already_paid?: boolean };
 type MapRow = [number, string, string, number, number, string];
 
 describe.skipIf(!hasDb)("seat booking rules", () => {
@@ -21,20 +23,22 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     if (error) throw new Error(error.message);
     return data as R;
   };
+  const checked = <T,>(res: { data: T; error: { message: string } | null }) => {
+    if (res.error) throw new Error(res.error.message);
+    if (res.data === null) throw new Error("Missing RPC or query result");
+    return res.data;
+  };
   const begin = async (holdId: string, key: string) =>
-    (await db.rpc("begin_payment", { p_hold: holdId, p_idempotency_key: key })).data as R;
-  const complete = async (holdId: string, key: string, success = true) =>
-    (
-      await db.rpc("complete_payment", {
-        p_hold: holdId,
-        p_idempotency_key: key,
-        p_success: success,
-        p_provider_ref: `test_${key}`,
-        p_email: "test@example.com",
-      })
-    ).data as R;
+    checked(await db.rpc("begin_payment", { p_hold: holdId, p_idempotency_key: key })) as R;
+  const complete = async (holdId: string, key: string, success = true) => {
+    if (success) checked(await db.rpc("demo_charge", {p_hold:holdId,p_key:key,p_declined:false}));
+    return checked(await db.rpc("complete_payment", {
+      p_hold: holdId, p_idempotency_key: key, p_success: success,
+      p_provider_ref: success ? `mock_ch_${key}` : "", p_email: "test@example.com",
+    })) as R;
+  };
   const statusOf = async (seatId: number) => {
-    const { data } = await db.rpc("get_seat_map", { p_event: eventId });
+    const data = checked(await db.rpc("get_seat_map", { p_event: eventId }));
     const rows = (data as { seats: MapRow[] }).seats;
     return rows.find((r) => r[0] === seatId)?.[5];
   };
@@ -53,7 +57,7 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
       .single();
     if (ev.error) throw new Error(ev.error.message);
     eventId = ev.data.id;
-    const rows = Array.from({ length: 12 }, (_, i) => ({
+    const rows = Array.from({ length: 80 }, (_, i) => ({
       event_id: eventId,
       section: "T",
       row_label: "A",
@@ -67,8 +71,8 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
 
   afterAll(async () => {
     if (!eventId) return;
-    await db.from("seats").delete().eq("event_id", eventId);
-    await db.from("events").delete().eq("id", eventId);
+    checked(await db.from("seats").delete().eq("event_id", eventId).select("id"));
+    checked(await db.from("events").delete().eq("id", eventId).select("id"));
   });
 
   it("gives a seat to exactly one of 40 people who grab it at the same moment", async () => {
@@ -129,12 +133,145 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     const h = await hold([seat(8)]);
     const k = key();
     await begin(h.hold_id ?? "", k);
+    checked(await db.rpc("demo_charge", {p_hold:h.hold_id ?? "",p_key:k,p_declined:false}));
     // Simulate a payment stuck beyond the grace period: the hold lapses and someone else gets the seat.
-    await db.from("seats").update({ held_until: new Date(Date.now() - 1000).toISOString() }).eq("id", seat(8));
+    checked(await db.from("seats").update({ held_until: new Date(Date.now() - 1000).toISOString() }).eq("id", seat(8)).select("id"));
     const other = await hold([seat(8)]);
     expect(other.ok).toBe(true);
     expect(await complete(h.hold_id ?? "", k)).toMatchObject({ ok: false, error: "refund_required" });
     const orders = await db.from("orders").select("id").eq("hold_id", h.hold_id ?? "");
     expect(orders.data).toHaveLength(0);
   });
+
+  const hid = (r: R) => { expect(r.ok).toBe(true); if (!r.hold_id) throw new Error("Missing hold"); return r.hold_id; };
+  const expire = async (h: string) => {
+    checked(await db.from("holds").update({ expires_at: new Date(Date.now()-1000).toISOString() }).eq("id",h).select("id"));
+    checked(await db.from("seats").update({ held_until: new Date(Date.now()-1000).toISOString() }).eq("hold_id",h).select("id"));
+  };
+  const input = (h: string, k: string) => ({holdId:h,idempotencyKey:k,email:"test@example.com",cardNumber:"4242424242424242"});
+
+  it("keeps normal holds at five minutes and rejects invalid TTLs and counts", async () => {
+    const started=Date.now(); const h=await hold([seat(9)]);
+    expect(Date.parse(h.expires_at ?? "")-started).toBeGreaterThanOrEqual(299000);
+    expect(Date.parse(h.expires_at ?? "")-started).toBeLessThan(305000);
+    expect(await hold([])).toMatchObject({ok:false,error:"invalid_seat_count"});
+    expect(await hold([seat(10)],0)).toMatchObject({ok:false,error:"invalid_seat_count"});
+    expect(await hold(Array.from({length:7},(_,i)=>seat(10+i)))).toMatchObject({ok:false,error:"invalid_seat_count"});
+  });
+  it("returns one reservation for simultaneous retries and rejects changed selection",async()=>{
+    const request=key();
+    const results=await Promise.all(Array.from({length:10},async()=>checked(await db.rpc("hold_seats_retry",{p_event:eventId,p_seat_ids:[seat(10),seat(11)],p_request_key:request})) as R));
+    expect(results.every(r=>r.ok)).toBe(true);
+    expect(new Set(results.map(r=>r.hold_id)).size).toBe(1);
+    expect(checked(await db.rpc("hold_seats_retry",{p_event:eventId,p_seat_ids:[seat(12)],p_request_key:request}))).toMatchObject({ok:false,error:"invalid_request"});
+    expect(checked(await db.rpc("get_hold_by_request",{p_request:request}))).toMatchObject({hold_id:results[0]?.hold_id});
+  });
+  it("does not bind a payment key to another hold",async()=>{
+    const a=hid(await hold([seat(12)])),b=hid(await hold([seat(13)])),k=key();
+    expect((await begin(a,k)).ok).toBe(true);
+    expect(await begin(b,k)).toMatchObject({ok:false,error:"invalid_payment_attempt"});
+    expect(await complete(b,k)).toMatchObject({ok:false,error:"invalid_payment_attempt"});
+    expect(checked(await db.from("payments").select("hold_id,status").eq("idempotency_key",k).single())).toMatchObject({hold_id:a,status:"pending"});
+  });
+  it("rejects completion without preparation and conflicting attempts",async()=>{
+    const h=hid(await hold([seat(14)])),k=key();
+    expect(await complete(h,k)).toMatchObject({ok:false,error:"invalid_payment_attempt"});
+    expect((await begin(h,k)).ok).toBe(true);
+    expect(await begin(h,key())).toMatchObject({ok:false,error:"payment_in_progress"});
+    expect((await begin(h,k)).ok).toBe(true);
+    expect(checked(await db.rpc("release_hold",{p_hold:h}))).toMatchObject({ok:false,error:"hold_not_active"});
+  });
+  it("does not let a stale decline reopen a newer attempt or erase success",async()=>{
+    const h=hid(await hold([seat(15)])),old=key(),next=key();
+    await begin(h,old); await complete(h,old,false); await begin(h,next);
+    expect(await complete(h,old,false)).toMatchObject({ok:false,error:"payment_declined"});
+    expect(checked(await db.from("holds").select("status,payment_key").eq("id",h).single())).toMatchObject({status:"paying",payment_key:next});
+    const done=await complete(h,next); expect(done.ok).toBe(true);
+    expect(await complete(h,next,false)).toMatchObject({ok:true,order_id:done.order_id});
+    expect(checked(await db.from("payments").select("status").eq("idempotency_key",next).single())).toMatchObject({status:"succeeded"});
+  });
+  it("keeps finalization and reclaim atomic under simultaneous expired-seat requests",async()=>{
+    for(let i=0;i<8;i++) {
+      const ids=[seat(16+i*2),seat(17+i*2)],h=hid(await hold(ids)),k=key();
+      await begin(h,k); checked(await db.rpc("demo_charge",{p_hold:h,p_key:k,p_declined:false})); await expire(h);
+      const [done,claim]=await Promise.all([complete(h,k),hold(ids)]);
+      expect(done).toMatchObject({ok:false,error:"refund_required"}); expect(claim.ok).toBe(true);
+      expect(checked(await db.from("orders").select("id").eq("hold_id",h))).toHaveLength(0);
+      const rows=checked(await db.from("seats").select("hold_id,status,order_id").in("id",ids));
+      expect(rows.every(r=>r.hold_id===claim.hold_id && r.status==="held" && r.order_id===null)).toBe(true);
+    }
+  }, 30000);
+  it("lets finalization win before expiry and prevents reclaim afterward",async()=>{
+    const ids=[seat(32),seat(33)],h=hid(await hold(ids)),k=key();
+    await begin(h,k); expect((await complete(h,k)).ok).toBe(true);
+    expect(await hold(ids)).toMatchObject({ok:false,error:"seats_unavailable"});
+    expect(checked(await db.from("seats").select("id").eq("hold_id",h).eq("status","sold"))).toHaveLength(2);
+  });
+  it("resumes a persisted demo charge without charging again after a lost response",async()=>{
+    const h=hid(await hold([seat(34)])),k=key(); await begin(h,k);
+    let calls=0;
+    const gateway:PaymentGateway={
+      async charge(){calls++; checked(await db.rpc("demo_charge",{p_hold:h,p_key:k,p_declined:false})); throw new Error("Lost response");},
+      async refund(){throw new Error("Unexpected refund");},
+    };
+    expect(await payForHoldFlow(input(h,k),gateway)).toMatchObject({ok:false,error:"payment_unknown"});
+    expect((await payForHoldFlow(input(h,k),gateway)).ok).toBe(true);
+    expect(calls).toBe(1);
+    expect(checked(await db.from("payments").select("status").eq("hold_id",h))).toEqual([{status:"succeeded"}]);
+  });
+  it("records unknown outcomes instead of definite declines and recovers the same attempt",async()=>{
+    const h=hid(await hold([seat(35)])),k=key();
+    const failing:PaymentGateway={async charge(){throw new Error("Timeout");},async refund(){return {ok:false};}};
+    expect(await payForHoldFlow(input(h,k),failing)).toMatchObject({ok:false,error:"payment_unknown"});
+    expect(checked(await db.from("payments").select("status,gateway_status").eq("idempotency_key",k).single())).toMatchObject({status:"pending",gateway_status:"unknown"});
+    expect((await payForHoldFlow(input(h,k))).ok).toBe(true);
+  });
+  it("retains refund obligations on failure and confirms one durable refund on retry",async()=>{
+    const h=hid(await hold([seat(36)])),k=key(); await begin(h,k);
+    checked(await db.rpc("demo_charge",{p_hold:h,p_key:k,p_declined:false}));
+    await expire(h); const other=await hold([seat(36)]); expect(other.ok).toBe(true);
+    const failing:PaymentGateway={async charge(){throw new Error("Unexpected charge");},async refund(){return {ok:false};}};
+    expect(await payForHoldFlow(input(h,k),failing)).toMatchObject({ok:false,error:"refund_required"});
+    expect(checked(await db.from("payments").select("status,refunded_at").eq("idempotency_key",k).single())).toMatchObject({status:"refund_required",refunded_at:null});
+    expect(await payForHoldFlow(input(h,k))).toMatchObject({ok:false,error:"payment_refunded"});
+    const record=checked(await db.from("payments").select("refund_ref,refunded_at").eq("idempotency_key",k).single());
+    expect(record.refund_ref).toBeTruthy(); expect(record.refunded_at).toBeTruthy();
+    expect(await payForHoldFlow(input(h,k))).toMatchObject({ok:false,error:"payment_refunded"});
+    expect(checked(await db.from("payments").select("refund_ref,refunded_at").eq("idempotency_key",k).single())).toEqual(record);
+  });
+  it("rejects provider references inconsistent with the durable charge",async()=>{
+    const h=hid(await hold([seat(37)])),k=key(); await begin(h,k);
+    checked(await db.rpc("demo_charge",{p_hold:h,p_key:k,p_declined:false}));
+    expect(checked(await db.rpc("complete_payment",{p_hold:h,p_idempotency_key:k,p_success:true,p_provider_ref:"wrong_ref",p_email:"test@example.com"}))).toMatchObject({ok:false,error:"invalid_payment_attempt"});
+    expect(checked(await db.from("orders").select("id").eq("hold_id",h))).toHaveLength(0);
+  });
+  it("makes release idempotent and frees all held seats",async()=>{
+    const h=hid(await hold([seat(38),seat(39)]));
+    expect(checked(await db.rpc("release_hold",{p_hold:h}))).toMatchObject({ok:true});
+    expect(checked(await db.rpc("release_hold",{p_hold:h}))).toMatchObject({ok:true});
+    expect(await statusOf(seat(38))).toBe("a"); expect(await statusOf(seat(39))).toBe("a");
+  });
+  it("denies anonymous table access and direct booking RPCs",async()=>{
+    const url=process.env["SUPABASE_URL"],token=process.env["SUPABASE_PUBLISHABLE_KEY"];
+    if(!url||!token) throw new Error("Public client credentials required for permission test");
+    const anon=createClient(url,token,{auth:{persistSession:false,autoRefreshToken:false,storageKey:`permission-test-${crypto.randomUUID()}`}});
+    for (const table of ["seats","holds","orders","payments","events"] as const) {
+      expect((await anon.from(table).select("id").limit(1)).error).not.toBeNull();
+    }
+    expect((await anon.from("seats").update({status:"available"}).eq("id",seat(32))).error).not.toBeNull();
+    expect((await anon.rpc("hold_seats",{p_event:eventId,p_seat_ids:[seat(40)]})).error).not.toBeNull();
+    expect((await anon.rpc("complete_payment",{p_hold:key(),p_idempotency_key:key(),p_success:true,p_provider_ref:"fake",p_email:"test@example.com"})).error).not.toBeNull();
+  });
+
+  it("expires an uncharged attempt without leaving recovery stuck",async()=>{
+    const h=hid(await hold([seat(41)])),k=key(); await begin(h,k); await expire(h);
+    expect(await begin(h,k)).toMatchObject({ok:false,error:"hold_expired"});
+    expect(await statusOf(seat(41))).toBe("a");
+    expect(checked(await db.from("holds").select("status").eq("id",h).single())).toMatchObject({status:"expired"});
+  });
+  it("requires a recorded charge before accepting successful completion",async()=>{
+    const h=hid(await hold([seat(42)])),k=key(); await begin(h,k);
+    expect(checked(await db.rpc("complete_payment",{p_hold:h,p_idempotency_key:k,p_success:true,p_provider_ref:`mock_ch_${k}`,p_email:"test@example.com"}))).toMatchObject({ok:false,error:"invalid_payment_attempt"});
+  });
+
 });

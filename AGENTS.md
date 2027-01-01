@@ -34,3 +34,5 @@ use the editor.
 - Every seat, hold and payment state change is a SQL function (one transaction), called only from `src/lib/booking.server.ts` with the service role; tables have no browser access. Why: the no-double-sale guarantee lives in one place.
 - Seat rows are always locked in ascending id order. Why: avoids deadlocks between overlapping requests.
 - Rule changes get a case in `src/test/booking.integration.test.ts`, which runs against the real database.
+
+- Demo gateway outcomes must persist through SQL functions, not process-local state; provider integrations must recover the same attempt before another charge. Why: retries and server restarts must not duplicate payments or lose refund obligations.

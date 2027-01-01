@@ -52,6 +52,8 @@ export type Database = {
           event_id: string
           expires_at: string
           id: string
+          payment_key: string | null
+          request_key: string | null
           seat_count: number
           status: string
         }
@@ -62,6 +64,8 @@ export type Database = {
           event_id: string
           expires_at: string
           id?: string
+          payment_key?: string | null
+          request_key?: string | null
           seat_count: number
           status?: string
         }
@@ -71,6 +75,8 @@ export type Database = {
           event_id?: string
           expires_at?: string
           id?: string
+          payment_key?: string | null
+          request_key?: string | null
           seat_count?: number
           status?: string
         }
@@ -134,10 +140,13 @@ export type Database = {
         Row: {
           amount_cents: number
           created_at: string
+          gateway_status: string
           hold_id: string
           id: string
           idempotency_key: string
           provider_ref: string | null
+          refund_ref: string | null
+          refunded_at: string | null
           status: string
           updated_at: string
         }
@@ -145,20 +154,26 @@ export type Database = {
         Insert: {
           amount_cents: number
           created_at?: string
+          gateway_status?: string
           hold_id: string
           id?: string
           idempotency_key: string
           provider_ref?: string | null
+          refund_ref?: string | null
+          refunded_at?: string | null
           status?: string
           updated_at?: string
         }
         Update: {
           amount_cents?: number
           created_at?: string
+          gateway_status?: string
           hold_id?: string
           id?: string
           idempotency_key?: string
           provider_ref?: string | null
+          refund_ref?: string | null
+          refunded_at?: string | null
           status?: string
           updated_at?: string
         }
@@ -253,10 +268,31 @@ export type Database = {
         }
         Returns: Json
       }
+      confirm_demo_refund: {
+        Args: { p_hold: string; p_key: string; p_ref: string }
+        Returns: Json
+      }
+      demo_charge: {
+        Args: { p_declined: boolean; p_hold: string; p_key: string }
+        Returns: Json
+      }
       get_hold: { Args: { p_hold: string }; Returns: Json }
+      get_hold_by_request: { Args: { p_request: string }; Returns: Json }
+      get_payment_attempt: {
+        Args: { p_hold: string; p_key: string }
+        Returns: Json
+      }
       get_seat_map: { Args: { p_event: string }; Returns: Json }
       hold_seats: {
         Args: { p_event: string; p_hold_seconds?: number; p_seat_ids: number[] }
+        Returns: Json
+      }
+      hold_seats_retry: {
+        Args: { p_event: string; p_request_key: string; p_seat_ids: number[] }
+        Returns: Json
+      }
+      record_payment_unknown: {
+        Args: { p_hold: string; p_key: string }
         Returns: Json
       }
       release_hold: { Args: { p_hold: string }; Returns: Json }

@@ -10,12 +10,14 @@ do not get.**
 - [How it stays correct](#how-it-stays-correct)
 - [Code map](#code-map)
 - [Running and testing](#running-and-testing)
+- [Reliability architecture](#reliability-architecture)
+- [Verification results](#verification-results)
 - [Trade-offs and what comes next](#trade-offs-and-what-comes-next)
 
 ## Design note
 
 How I would build this for a show with 50,000 seats and 500,000 people trying to book in the
-first ten minutes:
+first ten minutes. This is a design target, not a measured capacity claim; the admission rate below is illustrative:
 
 1. **Put a waiting room in front of everything.** 500k arrivals for 50k seats means 90% of
    people cannot win, so the job at the edge is to shed and order load, not serve it. A CDN-level
@@ -60,7 +62,10 @@ A working core, live on a demo show of 640 seats in three price tiers.
 | Pay | Demo payment (no real charge). A card ending in `0002` is declined so the failure path can be tried |
 | Expiry | Unpaid holds lapse on their own and the seats go back on sale |
 | Release | A buyer can hand seats back early |
-| Survives a reload | The hold is picked up again after a page refresh |
+| Survives a reload | Hold and payment state are recovered from Lovable Cloud |
+| Lost responses | Reservation request keys recover the same hold; payment retries recover the same attempt |
+| Refunds | Durable demo refund obligation and confirmation records |
+| Connection failures | Keep the last map and reservation; recover on reconnect or retry |
 
 There are no accounts: the hold id is an unguessable UUID given only to the person who made the
 hold, and it is the proof that they may pay for or release those seats.
@@ -81,12 +86,12 @@ call those SQL functions.
 
 | Risk | Guard |
 | --- | --- |
-| Two people hold the same seat | `hold_seats` locks the requested rows (`SELECT … FOR UPDATE`, ordered by id) with the condition *free or hold lapsed*. The loser waits for the lock, the condition is re-checked against the winner's committed row, and it drops out. If fewer rows come back than were asked for, nothing is held. |
+| Two people hold the same seat | `hold_seats` locks requested event seats in ascending ID order, then checks eligibility using a fresh database clock after lock waits. The entire selection must be available or expired; otherwise no seat is changed. |
 | Deadlocks between overlapping multi-seat requests | Rows are always locked in ascending id order. |
 | Hold never released because a job died | Expiry is a timestamp comparison made on every read and write. No timer is needed for correctness. |
 | Hold expires while the card is being charged | `begin_payment` moves the hold to `paying` and extends it by a grace period before the charge starts. An already-expired hold is refused **before** any charge. |
 | Double click / retry pays twice | The hold row is locked during each step; a paid hold returns its existing order. Orders are unique per hold, and each payment attempt carries an idempotency key. |
-| Money taken but seats gone (e.g. the server stalled past the grace period) | `complete_payment` only sells if the hold still owns every seat; otherwise it records `refund_required` and the charge is refunded. |
+| Money taken but seats gone (e.g. the server stalled past the grace period) | `complete_payment` only sells if the hold still owns every seat; otherwise it records `refund_required`. The server attempts the demo refund and stores its reference and confirmation time; a failed refund stays pending. |
 | A sold seat is changed later | A database trigger rejects any update to a sold seat, and a constraint requires every sold seat to have an order. |
 
 ## Code map
@@ -94,8 +99,12 @@ call those SQL functions.
 | Path | What it holds |
 | --- | --- |
 | `drizzle/migrations/0000_seat_booking_core.sql` | Tables, constraints, the sold-is-final trigger and the SQL functions `get_seat_map`, `hold_seats`, `get_hold`, `release_hold`, `begin_payment`, `complete_payment`, plus the demo seats |
+| `drizzle/migrations/0001_booking_reliability.sql` | Locking, attempt identity, retry-safe holds, demo charge/refund fields, and revoked visitor privileges |
+| `drizzle/migrations/0002_reservation_capability_recovery.sql` | Server-only request-capability recovery lookup |
+| `drizzle/migrations/0003_expired_payment_recovery.sql` | Historical expiry/charge validation patch, superseded by explicit definitions in 0004 |
+| `drizzle/migrations/0004_explicit_payment_function_definitions.sql` | Full final preparation/completion definitions; no dependency on patch text formatting |
 | `src/lib/booking.server.ts` | Server-only calls into those functions, the demo payment gateway and the pay flow |
-| `src/lib/booking.functions.ts` | The server API the page calls: `getSeatMap`, `getHold`, `holdSeats`, `releaseHold`, `payForHold` (inputs validated with zod) |
+| `src/lib/booking.functions.ts` | The server API the page calls: `getSeatMap`, `getHold`, `getHoldByRequest`, `holdSeats`, `releaseHold`, `payForHold` (inputs validated with zod) |
 | `src/lib/booking.ts` | Shared types, messages and formatting |
 | `src/routes/index.tsx` | The booking page: seat map, hold countdown, payment, confirmation |
 | `src/test/booking.integration.test.ts` | Concurrency and rule tests against the real database |
@@ -107,11 +116,12 @@ Stack: TanStack Start (React 19, server functions), Postgres, Tailwind CSS.
 ```bash
 bun install
 bun run dev          # http://localhost:8080
-bunx vitest run      # runs the rule tests below
+bun run test --maxWorkers=2  # real-database rule tests and routing test
 ```
 
 The app needs `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on the server (set automatically on
-Lovable; the tests skip themselves when they are missing). The tests create a throwaway show,
+Lovable; the tests skip themselves when they are missing). The permission test also requires the
+server publishable key. Do not copy private credentials into browser code or commit them. The tests create a throwaway show,
 run against the real database so real row locks are exercised, and clean up after themselves:
 
 - 40 simultaneous requests for one seat → exactly one wins
@@ -120,20 +130,144 @@ run against the real database so real row locks are exercised, and clean up afte
 - confirming a payment five times at once produces one order
 - a declined card keeps the hold so the buyer can retry
 - a charge that lands after the seats were lost is flagged for refund and sells nothing
+- five-minute holds, invalid counts/TTLs, and concurrent request-key retries
+- cross-hold key reuse, completion without preparation or without a recorded charge, and reference mismatches
+- stale declines, terminal outcome replay, release idempotency and release during payment
+- repeated simultaneous finalization/reclaim requests with both seats already elapsed, plus completion before expiry
+- persisted charge recovery after a lost response, unknown outcomes, refund failure/retry, and abandoned uncharged expiry
+- denied anonymous table reads/writes and direct booking RPCs
+
+The repeated remote-database race test has a 30-second deadline for its multiple network
+round trips. It does not sleep to force a guessed interleaving. Tests explicitly set expired
+timestamps for the boundary scenarios; the separate one-second TTL case checks natural expiry.
 
 To try it by hand: open the page in two windows, pick the same seat in both and press
 **Hold** — one window gets the seat, the other is told it was just taken.
 
+## Reliability architecture
+
+```text
+Browser (opaque hold/request capabilities; no direct booking-table access)
+   │ validated server functions + CSRF protection
+   ▼
+booking.server.ts (only privileged booking orchestration)
+   │ RPC, one transaction per state change
+   ▼
+PostgreSQL: holds → payment attempt → ordered seat locks → atomic order/sale
+   │
+   └─ durable demo charge → finalize or refund-required → confirmed demo refund
+```
+
+### Locking and expiry
+
+- Existing-hold mutations lock the hold first, then the relevant payment attempt if needed,
+  then its seats in ascending ID order. A key-scoped transaction advisory lock prevents
+  cross-hold payment-key collisions.
+- New reservations lock seats in ascending ID order and create a new hold; reclaiming a seat
+  never subsequently locks the old hold. This avoids reversing the hold-before-seat order.
+- Reservation request keys also use transaction advisory locks, so concurrent retries create
+  one hold. A reused key with a different event/selection is rejected.
+- Writes use `clock_timestamp()` after waiting for seat locks. Normal holds last 300 seconds;
+  payment preparation preserves the existing deadline or extends it to at least two more minutes.
+- Reads derive effective expiry. Stored elapsed statuses may remain until touched. No recurring
+  cleanup job is required for immediate seat reclaimability.
+- Finalization locks seats before checking ownership and expiry, and verifies the updated count.
+  Order insertion, all seat sales, hold completion and payment completion share one transaction.
+
+### Durable payment and recovery
+
+`payments.status` records pending, failed, succeeded, or refund-required. `gateway_status`
+separates a definite gateway result from an unknown response. `provider_ref` is the durable
+charge identity; `refund_ref` and `refunded_at` record confirmed demo refunds without changing
+historical enum/check definitions. A failed refund leaves the obligation intact.
+
+The current hold's `payment_key` binds the authorized attempt. Cross-hold keys cannot be reused;
+a stale decline cannot reopen a newer attempt; terminal callbacks return their prior outcome.
+Successful completion requires a previously persisted successful demo charge with a matching
+reference. Amounts come from the database, never from a browser-supplied price.
+
+The default demo gateway persists its result transactionally and returns the same result for
+retries. It does not save card numbers. The injected gateway interface lets real-database tests
+simulate delayed results, lost responses, and refund failures without process-global state.
+
+The browser stores only opaque hold/request capabilities. It saves a returned hold ID before
+fetching details and recovers attempt identity from the database. Failed release requests keep
+the reservation. An unresolved payment is not discarded by a stale browser countdown.
+
+### Security boundary
+
+All booking tables have RLS enabled, no visitor policies, and explicit removal of direct
+`anon`/`authenticated` table and seat-sequence privileges. Booking RPCs are invoker functions
+restricted to the server service role; no browser table access was added for Realtime.
+
+The hold/request UUIDs are bearer capabilities, not account identity. Anyone who obtains one
+can operate that booking. The seat-map response contains neither hold IDs nor order/customer
+records. Keep these capabilities private; an account-bound ownership model is a separate change.
+
+### Performance and Realtime decision
+
+The measured 640-seat ordered lookup used an index scan and took 0.248 ms execution time
+(0.509 ms planning) on the audit database. This is one small-data sample, not a load-test result.
+The seat-map JSON aggregate took 2.095 ms execution (0.468 ms planning) in a separate
+640-seat sample. The read-only inspection role cannot execute privileged booking RPCs, so
+this query measured the underlying aggregate, not full server request latency.
+Existing indexes cover event filters, hold/order foreign keys, and unique payment keys; no
+speculative duplicate indexes were added. No end-to-end latency improvement is claimed.
+
+Polling remains every three seconds. Direct row-change subscriptions would need browser row
+visibility, which this app intentionally denies; expiry alone also emits no change. A later
+secure notification design must preserve this boundary, coalesce bursts, recover missed
+notifications on reconnect, and still refresh effective timestamp-based availability.
+
+## Verification results
+
+Checked on **2027-01-01 UTC**, after applying migrations 0001–0004:
+
+| Check | Actual result |
+| --- | --- |
+| `bun run test --maxWorkers=2` | **22 passed, 0 failed, 0 skipped**, 2 test files; 63.81 seconds |
+| Booking integration suite | 21 real-database tests, 62.76 seconds |
+| Original concurrency test | Exactly one winner from 40 simultaneous requests |
+| Repeated elapsed-seat finalization/reclaim | Eight two-seat races; no order for the expired attempt and both seats belong to the new hold |
+| Browser check at 1280×1800, two independent contexts | One contention winner; release visible in other tab; lost hold response recovery; hold reload; failed release retention/retry; offline/reconnect; decline/reload; lost successful payment response recovered as one confirmed booking |
+| Separate processing reload browser check | Reload during “Processing payment…” recovered the hold or completed order and confirmed booking |
+| Final live invariant query | 0 sold-seat mismatches, 0 order seat-count mismatches, 0 successful payments without matching orders, 0 orders without matching payment |
+| Fixture cleanup | 0 remaining events with the test venue |
+| Privilege inspection | Both visitor roles lack all booking-table privileges and booking RPC execution; service role retains RPC access |
+| Latest application check | Build OK |
+| Basic security recheck | No issues reported by basic checks |
+| Independent code review | One high migration-portability finding; corrected by full function definitions in 0004 |
+
+The first full test run had one timeout in the eight-iteration remote race case, not an
+assertion failure. Its explicit 30-second deadline covers the real network round trips;
+the final run completed it in 21.05 seconds without reducing assertions or iterations.
+Browser tests intentionally interrupted three requests; those expected network failures
+were excluded by exact request URL. No unexpected page or same-origin network errors occurred.
+
+The deep scan examined the pre-change revision. It reported the mock checkout as allowing
+unpaid demo orders, plus direct-table-write and hold-exposure concerns. Demo checkout is an
+intentional non-production limitation and remains. Live permission queries and anonymous API
+tests deny direct table access; RLS already blocked rows before this pass, and privileges
+are now explicitly revoked. The capability model remains: a leaked private hold ID grants
+booking authority. Deep findings have not been silently ignored or claimed as rescanned/fixed.
+No real-money, mass-traffic, deterministic lock-pause interleaving, or authenticated-session
+browser security test was performed; authenticated grants were inspected in the database.
+
+
 ## Trade-offs and what comes next
 
-- **Demo payment gateway.** `chargeCard` and `refundCharge` in `booking.server.ts` stand in for a
-  real provider; the flow around them (idempotency key, two-step commit, refund path) is the real
-  shape. Next: a real provider plus its webhooks and a reconciler for charges whose outcome is
-  unknown.
-- **Polling, not push.** The map polls every 3 seconds, which is fine for a demo and wrong for
-  500k viewers — see design note point 3.
-- **No accounts, queue or rate limiting.** Deliberately left out of the core; they sit in front of
-  it (design note point 1) and do not change the booking logic.
-- **Lazy expiry only.** Lapsed holds are treated as free immediately, but their rows are only
-  tidied when touched. A scheduled sweeper would keep the tables clean and feed analytics.
-- **One show.** The schema supports many events; the page shows the seeded demo show.
+- **Demo payments only.** There is no real charge, refund, card validation by a processor,
+  or ticket email delivery. Never use this app to sell real tickets until a real provider,
+  verified callbacks and independently recoverable reconciliation are integrated.
+- **Recovery is request-driven.** A stored successful charge whose finalization was interrupted
+  is recovered on a subsequent payment retry. An abandoned attempt remains durably identifiable
+  by `gateway_status = 'succeeded' AND status = 'pending'`; there is no autonomous reconciler.
+  Refund-required rows with no `refunded_at` remain outstanding. Do not claim automatic
+  real-money refund delivery or eventual reconciliation without another request.
+- **Polling, not push.** Correct for the small demo's presentation, not evidence of 500,000-viewer
+  capacity. The design note describes the future cache/admission/push architecture.
+- **No accounts, waiting room or request limiting.** The capability model and public demo remain.
+  No rate-limiting implementation was added to the booking backend.
+- **Lazy expiry.** Free seats are immediately reclaimable by timestamp; historical statuses
+  are not swept continuously. No recurring cleanup cost was introduced.
+- **One show on screen.** The schema supports multiple events, but the page uses the seeded demo.

@@ -8,6 +8,34 @@
       "when": 1798787787931,
       "tag": "0000_seat_booking_core",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798789149124,
+      "tag": "0001_booking_reliability",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798789223440,
+      "tag": "0002_reservation_capability_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798789328233,
+      "tag": "0003_expired_payment_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798789496671,
+      "tag": "0004_explicit_payment_function_definitions",
+      "breakpoints": true
     }
   ]
 }

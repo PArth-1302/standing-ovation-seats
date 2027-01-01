@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DEMO_EVENT_ID } from "./booking";
 import {
   fetchHold,
+  fetchHoldByRequest,
   fetchSeatMap,
   holdSeatsInDb,
   payForHoldFlow,
@@ -20,11 +21,15 @@ export const getHold = createServerFn({ method: "GET" })
   .inputValidator((d) => z.object({ holdId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => fetchHold(data.holdId));
 
+export const getHoldByRequest = createServerFn({ method: "GET" })
+  .inputValidator((d) => z.object({ requestKey: z.string().uuid() }).parse(d))
+  .handler(async ({ data }) => fetchHoldByRequest(data.requestKey));
+
 export const holdSeats = createServerFn({ method: "POST" })
   .inputValidator((d) =>
-    z.object({ seatIds: z.array(z.number().int().positive()).min(1).max(6) }).parse(d),
+    z.object({ seatIds: z.array(z.number().int().positive()).min(1).max(6), requestKey: z.string().uuid().optional() }).parse(d),
   )
-  .handler(async ({ data }) => holdSeatsInDb(DEMO_EVENT_ID, data.seatIds));
+  .handler(async ({ data }) => holdSeatsInDb(DEMO_EVENT_ID, data.seatIds, data.requestKey));
 
 export const releaseHold = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ holdId: z.string().uuid() }).parse(d))

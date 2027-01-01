@@ -21,85 +21,79 @@ export async function fetchHold(holdId: string): Promise<HoldDetails | null> {
   return unwrap<HoldDetails | null>(await supabaseAdmin.rpc("get_hold", { p_hold: holdId }), "get_hold");
 }
 
-export async function holdSeatsInDb(eventId: string, seatIds: number[]): Promise<HoldResult> {
+export async function fetchHoldByRequest(requestKey: string): Promise<HoldDetails | null> {
+  return unwrap<HoldDetails | null>(await supabaseAdmin.rpc("get_hold_by_request", { p_request: requestKey }), "get_hold_by_request");
+}
+
+export async function holdSeatsInDb(eventId: string, seatIds: number[], requestKey?: string): Promise<HoldResult> {
   return unwrap<HoldResult>(
-    await supabaseAdmin.rpc("hold_seats", { p_event: eventId, p_seat_ids: seatIds }),
+    requestKey
+      ? await supabaseAdmin.rpc("hold_seats_retry", { p_event: eventId, p_seat_ids: seatIds, p_request_key: requestKey })
+      : await supabaseAdmin.rpc("hold_seats", { p_event: eventId, p_seat_ids: seatIds }),
     "hold_seats",
   );
 }
 
-export async function releaseHoldInDb(holdId: string): Promise<{ ok: boolean }> {
-  return unwrap<{ ok: boolean }>(await supabaseAdmin.rpc("release_hold", { p_hold: holdId }), "release_hold");
+export async function releaseHoldInDb(holdId: string): Promise<{ ok: true } | { ok: false; error: BookingError }> {
+  return unwrap<{ ok: true } | { ok: false; error: BookingError }>(await supabaseAdmin.rpc("release_hold", { p_hold: holdId }), "release_hold");
 }
 
-// ---------------------------------------------------------------------------
-// Mock payment gateway. Stands in for Stripe/Adyen: it honours an idempotency
-// key and can refund. Any card ending in 0002 is declined.
-// ---------------------------------------------------------------------------
-type ChargeResult = { ok: true; ref: string } | { ok: false };
+// Demo gateway outcomes are durable database records, not process-local promises.
+export type ChargeResult = { ok: true; ref: string } | { ok: false; error: BookingError };
+export type PaymentInput = { holdId: string; idempotencyKey: string; cardNumber: string; email: string };
+export interface PaymentGateway {
+  charge(input: PaymentInput & { amountCents: number }): Promise<ChargeResult>;
+  refund(ref: string): Promise<{ ok: boolean; ref?: string }>;
+}
+const demoGateway: PaymentGateway = {
+  async charge(input) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return unwrap<ChargeResult>(await supabaseAdmin.rpc("demo_charge", {
+      p_hold: input.holdId, p_key: input.idempotencyKey,
+      p_declined: input.cardNumber.endsWith("0002"),
+    }), "demo_charge");
+  },
+  async refund(ref) { return { ok: true, ref: `mock_rf_${ref}` }; },
+};
 
-async function chargeCard(input: {
-  amountCents: number;
-  cardNumber: string;
-  idempotencyKey: string;
-}): Promise<ChargeResult> {
-  await new Promise((r) => setTimeout(r, 600));
-  if (input.cardNumber.endsWith("0002")) return { ok: false };
-  return { ok: true, ref: `mock_ch_${input.idempotencyKey}` };
+type Attempt = { status: string; gateway_status: string; provider_ref: string | null; refunded_at: string | null; amount_cents: number };
+async function recoverRefund(input: PaymentInput, gateway: PaymentGateway): Promise<PayResult> {
+  const attempt = unwrap<Attempt | null>(await supabaseAdmin.rpc("get_payment_attempt", {
+    p_hold: input.holdId, p_key: input.idempotencyKey,
+  }), "get_payment_attempt");
+  if (attempt?.refunded_at) return { ok: false, error: "payment_refunded" };
+  if (!attempt?.provider_ref || attempt.status !== "refund_required") return { ok: false, error: "refund_required" };
+  try {
+    const refund = await gateway.refund(attempt.provider_ref);
+    if (!refund.ok || !refund.ref) return { ok: false, error: "refund_required" };
+    return unwrap<PayResult>(await supabaseAdmin.rpc("confirm_demo_refund", {
+      p_hold: input.holdId, p_key: input.idempotencyKey, p_ref: refund.ref,
+    }), "confirm_demo_refund");
+  } catch { return { ok: false, error: "refund_required" }; }
 }
 
-async function refundCharge(ref: string): Promise<void> {
-  console.warn(`[booking] refunded charge ${ref}`);
-}
-
-/**
- * Pay for a hold. Three steps, each safe to retry:
- *  1. begin_payment   – lock the hold in and extend it so it cannot expire mid-charge
- *  2. charge the card – outside any database transaction
- *  3. complete_payment – seats become sold and the order is written atomically,
- *     or, if the seats were somehow lost, the charge is refunded.
- */
-export async function payForHoldFlow(input: {
-  holdId: string;
-  idempotencyKey: string;
-  cardNumber: string;
-  email: string;
-}): Promise<PayResult> {
-  type Begin = RpcResult<{ ok: true; already_paid: boolean; order_id?: string; amount_cents?: number }>;
-  const begin = unwrap<Begin>(
-    await supabaseAdmin.rpc("begin_payment", {
-      p_hold: input.holdId,
-      p_idempotency_key: input.idempotencyKey,
-    }),
-    "begin_payment",
-  );
-  if (!begin.ok) return begin;
+/** Prepare once, recover the same durable charge, then atomically sell or refund. */
+export async function payForHoldFlow(input: PaymentInput, gateway: PaymentGateway = demoGateway): Promise<PayResult> {
+  type Begin = RpcResult<{ ok: true; already_paid: boolean; order_id?: string; amount_cents: number; gateway_status: string; provider_ref?: string | null }>;
+  const begin = unwrap<Begin>(await supabaseAdmin.rpc("begin_payment", {
+    p_hold: input.holdId, p_idempotency_key: input.idempotencyKey,
+  }), "begin_payment");
+  if (!begin.ok) return begin.error === "refund_required" ? recoverRefund(input, gateway) : begin;
   if (begin.already_paid && begin.order_id) return { ok: true, order_id: begin.order_id };
-
+  if (!Number.isSafeInteger(begin.amount_cents) || begin.amount_cents <= 0) throw new Error("Invalid payment amount");
   let charge: ChargeResult;
   try {
-    charge = await chargeCard({
-      amountCents: begin.amount_cents ?? 0,
-      cardNumber: input.cardNumber,
-      idempotencyKey: input.idempotencyKey,
-    });
-  } catch (err) {
-    console.error("[booking] gateway error", err);
-    charge = { ok: false };
+    charge = begin.gateway_status === "succeeded" && begin.provider_ref
+      ? { ok: true, ref: begin.provider_ref }
+      : await gateway.charge({ ...input, amountCents: begin.amount_cents });
+  } catch {
+    await supabaseAdmin.rpc("record_payment_unknown", { p_hold: input.holdId, p_key: input.idempotencyKey });
+    return { ok: false, error: "payment_unknown" };
   }
-
-  const done = unwrap<PayResult>(
-    await supabaseAdmin.rpc("complete_payment", {
-      p_hold: input.holdId,
-      p_idempotency_key: input.idempotencyKey,
-      p_success: charge.ok,
-      p_provider_ref: charge.ok ? charge.ref : "",
-      p_email: input.email,
-    }),
-    "complete_payment",
-  );
-  if (!done.ok && done.error === "refund_required" && charge.ok) {
-    await refundCharge(charge.ref);
-  }
-  return done;
+  if (!charge.ok && charge.error !== "payment_declined") return charge;
+  const done = unwrap<PayResult>(await supabaseAdmin.rpc("complete_payment", {
+    p_hold: input.holdId, p_idempotency_key: input.idempotencyKey,
+    p_success: charge.ok, p_provider_ref: charge.ok ? charge.ref : "", p_email: input.email,
+  }), "complete_payment");
+  return !done.ok && done.error === "refund_required" ? recoverRefund(input, gateway) : done;
 }
