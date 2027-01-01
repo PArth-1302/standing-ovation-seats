@@ -322,8 +322,8 @@ Audit started on **2027-01-01 UTC** against the revision containing the demo gui
   range-parsing reports under `@tanstack/react-start` and `@tanstack/router-plugin`.
   These were reported, not fixed, in this audit.
 - Deep security analysis: started in the Security view; results are pending.
-- Booking regression tests: started separately; this section does not replace the
-  earlier recorded verification results or claim a new passing run.
+- Booking regression tests: `bun run test --maxWorkers=2` completed with **23 passed,
+  0 failed**, across two test files in 62.34 seconds (started at 07:54:05 UTC).
 
 The existing demo-only payment and bearer-capability limitations remain. No security
 findings were ignored or marked fixed during this audit.
