@@ -7,6 +7,7 @@ do not get.**
 
 - [Design note: 50,000 seats, 500,000 people in ten minutes](#design-note)
 - [What is built](#what-is-built)
+- [Demo testing and credentials](#demo-testing-and-credentials)
 - [How it stays correct](#how-it-stays-correct)
 - [Code map](#code-map)
 - [Running and testing](#running-and-testing)
@@ -69,6 +70,52 @@ A working core, live on a demo show of 640 seats in three price tiers.
 
 There are no accounts: the hold id is an unguessable UUID given only to the person who made the
 hold, and it is the proof that they may pay for or release those seats.
+
+## Demo testing and credentials
+
+Open [the demo](https://standing-ovation-seats.lovable.app). **No username, password,
+sign-up, or administrator account is required.** The booking page is account-free.
+
+| Field | Demo value |
+| --- | --- |
+| Email for your tickets | `buyer@example.com` (example only; any valid email format is accepted) |
+| Card number — successful demo payment | `4242 4242 4242 4242` |
+| Card number — declined demo payment | `4000 0000 0000 0002` |
+| Expiry date / CVV | Not requested by this demo |
+
+These are **simulated payment inputs, not real credentials or a payment provider's
+sandbox connection**. No money is charged and no ticket email is delivered. Do not
+enter real card details. The server accepts 12–19 digits after removing spaces and
+hyphens; numbers ending in `0002` simulate a decline and other accepted numbers simulate
+success. A successful demo booking marks seats sold in the shared demo inventory;
+reloading does not undo it, so use only the seats needed for testing.
+
+### Manual test walkthrough
+
+1. **Successful booking:** pick one available seat, hold it, enter the example email
+   and successful card above, then pay. Check for “You're going.” and an order ID.
+2. **Decline and retry:** hold a different available seat and pay with the declined
+   card. Check that the hold remains, then retry with the successful card before expiry.
+3. **Hold expiration:** hold a seat without starting payment and let the five-minute
+   countdown expire. Check that the seat becomes available again. Starting payment can
+   extend the deadline, so do not use checkout for this scenario.
+4. **Manual release:** hold a seat and choose **Release seats** before starting payment.
+   Check that it becomes available again.
+5. **Reload and connection recovery:** reload while a hold is active to check recovery
+   in the same browser. For an offline test, disconnect after holding a seat, check the
+   connection warning and disabled payment control, then reconnect before expiry and
+   check that the booking recovers. Use **Recover booking** if shown.
+
+For contention testing, use two independent browser profiles or one normal window
+and one private window. Select the same free seat in both before either holds it,
+then submit both holds: only one should succeed. Two normal tabs share the saved
+booking identifiers and are not independent buyers.
+
+Hold and request identifiers are saved in browser local storage so the same browser
+can recover a booking; they are not login credentials. Keep them private. Clearing
+browser storage removes that browser's recovery information, not the stored booking
+or a completed sale. These steps are a manual testing guide, not a new verification run;
+previously recorded checks appear under [Verification results](#verification-results).
 
 ## How it stays correct
 
