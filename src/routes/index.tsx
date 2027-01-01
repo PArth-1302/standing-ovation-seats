@@ -355,7 +355,7 @@ function BookingPage() {
       idempotencyKey: idempotencyKey.current,
       email,
       cardNumber: card,
-      demoCode,
+      demoCode: demoCode.trim(),
     });
   };
 
@@ -473,7 +473,7 @@ function BookingPage() {
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="demo-code">Demo access code</Label>
-                  <Input id="demo-code" type="password" required autoComplete="off" value={demoCode} onChange={(e) => setDemoCode(e.target.value)} />
+                  <Input id="demo-code" name="demo-access-code" type="text" required autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} data-1p-ignore data-lpignore="true" className="font-mono" value={demoCode} onChange={(e) => setDemoCode(e.target.value)} />
                   <p className="text-xs text-muted-foreground">
                     Provided by the organiser. Without it, demo checkout stays closed.
                   </p>
