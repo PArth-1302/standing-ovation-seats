@@ -83,6 +83,14 @@ paid-booking recovery response with two seats. Checked seat details, order refer
 QR rendering and return to seat selection. The routing regression test passed. This
 check did not make a new payment or test QR scanning with a physical device.
 
+Successful checkout verification (2027-01-01): completed an authorised demo payment
+for Upper Bowl, Row T, Seat 30 ($75). The ticket displayed the correct seat and order
+`1cc10fa9-0cf8-4e8c-8b03-a512c3d3e3bb`; the saved seat was confirmed sold against that
+order. Recovered the actual paid booking and checked its ticket at desktop and phone
+sizes. Decoded the rendered QR locally and confirmed it contains that same order ID.
+No real money was charged; the test seat remains sold. Physical-device scanning was
+not tested.
+
 ## Demo testing and credentials
 
 Open [the demo](https://standing-ovation-seats.lovable.app). **No username, password,
