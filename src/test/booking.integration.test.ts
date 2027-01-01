@@ -2,7 +2,7 @@
 // on a throwaway event, so they exercise the actual locking behaviour.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createClient } from "@supabase/supabase-js";
-import { payForHoldFlow, type PaymentGateway } from "@/lib/booking.server";
+import { demoCheckoutAuthorized, payForHoldFlow, type PaymentGateway } from "@/lib/booking.server";
 import { supabaseAdmin as db } from "@/integrations/supabase/client.server";
 
 const hasDb = Boolean(process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"]);
@@ -309,6 +309,20 @@ describe.skipIf(!hasDb)("seat booking rules", () => {
     expect(await begin(h,k)).toMatchObject({ok:false,error:"hold_expired"});
     expect(await statusOf(seat(41))).toBe("a");
     expect(checked(await db.from("holds").select("status").eq("id",h).single())).toMatchObject({status:"expired"});
+  });
+  it("accepts the saved access code despite pasted spaces or invisible characters, but not a different code",()=>{
+    const original = process.env["DEMO_CHECKOUT_CODE"];
+    try {
+      process.env["DEMO_CHECKOUT_CODE"] = "  Harbour-Arena-2027\n";
+      for (const typed of ["Harbour-Arena-2027", "  Harbour-Arena-2027 ", "Harbour-Arena-2027\n", "\u200BHarbour-Arena\u00A0-2027\uFEFF"]) {
+        expect(demoCheckoutAuthorized(typed)).toBe(true);
+      }
+      for (const typed of ["", "harbour-arena-2027", "Harbour-Arena-2028", "Harbour-Arena-202", "Harbour-Arena-20277"]) {
+        expect(demoCheckoutAuthorized(typed)).toBe(false);
+      }
+      process.env["DEMO_CHECKOUT_CODE"] = " short  code ";
+      expect(demoCheckoutAuthorized("shortcode")).toBe(false);
+    } finally { process.env["DEMO_CHECKOUT_CODE"] = original; }
   });
   it("refuses demo checkout without the server-held access code and sells nothing",async()=>{
     const h=hid(await hold([seat(60)])),k=key();

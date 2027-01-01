@@ -56,13 +56,17 @@ const demoGateway: PaymentGateway = {
   async refund(ref) { return { ok: true, ref: `mock_rf_${ref}` }; },
 };
 
+/** Spaces, line breaks and invisible characters picked up by copy-paste never count; letter case does. */
+const normalizeCode = (value: string) => value.normalize("NFKC").replace(/[\s\u200B-\u200D\u2060\uFEFF]/g, "");
+
 /**
  * The demo gateway takes no real money, so a card number proves nothing. Only a
  * caller who presents the server-held DEMO_CHECKOUT_CODE may use it; with no code
  * configured, demo checkout is closed.
  */
-export function demoCheckoutAuthorized(code: string): boolean {
-  const expected = process.env["DEMO_CHECKOUT_CODE"] ?? "";
+export function demoCheckoutAuthorized(input: string): boolean {
+  const expected = normalizeCode(process.env["DEMO_CHECKOUT_CODE"] ?? "");
+  const code = normalizeCode(input);
   if (expected.length < 12 || code.length !== expected.length) return false;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ code.charCodeAt(i);
