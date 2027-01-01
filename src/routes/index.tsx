@@ -26,6 +26,8 @@ const seatMapQuery = queryOptions({
   queryKey: ["seat-map"],
   queryFn: () => getSeatMap(),
   refetchInterval: 3000,
+  // Keep the server-rendered snapshot for hydration; the interval still supplies live updates.
+  refetchOnMount: false,
   staleTime: 1000,
 });
 
